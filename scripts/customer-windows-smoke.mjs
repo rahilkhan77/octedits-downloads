@@ -60,12 +60,13 @@ try {
  check(/^https:\/\/octedits\.com\/account\/#device=[a-f0-9]{32}$/i.test(url)&&expiry>end+15000,'Invalid bounded approval');
  const encrypted=publicEncrypt({key:handoffKey,padding:constants.RSA_PKCS1_OAEP_PADDING,oaepHash:'sha256'},Buffer.from(url,'utf8')).toString('base64');
  console.log('OWNER_APPROVAL_CIPHERTEXT '+encrypted);
+ let online=false;
  while(Date.now()<end){
   await pause(4000);const p=await api('/api/license/login','POST',{deviceName,pollOnly:true});
-  if(p?.ok===true&&p.authenticated===true&&p.active===true&&p.mode==='online')break;
+  if(p?.ok===true&&p.authenticated===true&&p.active===true&&p.mode==='online'){online=true;break;}
   check(p?.ok===true&&p.mode==='pending'&&p.approveUrl===url&&Date.parse(p.expiresAt)===expiry,'Approval changed');
  }
- const licensed=await api('/api/license');check(licensed.active===true&&licensed.mode==='online','Online license not verified');
+ const licensed=await api('/api/license');check(online&&licensed.active===true&&['online','offline'].includes(licensed.mode),'Online activation and active cached license not verified');
  phase='licensed import and export';
  const source=path.join(temp,'source.mp4');
  run('ffmpeg.exe',['-nostdin','-hide_banner','-loglevel','error','-f','lavfi','-i','color=c=blue:s=360x640:r=30:d=3','-an','-c:v','libx264','-pix_fmt','yuv420p','-y',source]);
@@ -95,7 +96,7 @@ try {
  success=true;
 } catch {console.error('CUSTOMER_SMOKE_FAILED phase='+phase);}
 finally {
- if(loginStarted&&origin){try{const out=await api('/api/license/logout','POST',{});check(out.ok===true&&out.remoteRevoked===true,'Remote revoke unconfirmed');check((await api('/api/license')).active===false,'Still licensed');revoked=true;}catch{console.error('REMOTE_DEVICE_REVOCATION_UNCONFIRMED');}}
+ if(loginStarted&&origin){try{const out=await api('/api/license/logout','POST',{});check(out.ok===true&&out.remoteRevoked===true,'Remote revoke unconfirmed');check((await api('/api/license')).active===false,'Still licensed');revoked=true;console.log('CUSTOMER_REMOTE_DEVICE_REVOCATION PASS');}catch{console.error('REMOTE_DEVICE_REVOCATION_UNCONFIRMED');}}
  try{if(app)await app.close();}catch{success=false;}
  try{if(temp)await rm(temp,{recursive:true,force:true});}catch{success=false;}
 }
