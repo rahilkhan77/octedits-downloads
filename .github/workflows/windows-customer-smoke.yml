@@ -1,0 +1,73 @@
+name: Windows customer installer smoke (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      approval_public_key:
+        description: Fresh RSA 3072+ SPKI DER public key, base64 (public data ONLY)
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: windows-customer-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.repository == 'rahilkhan77/octedits-downloads' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install standalone browser driver only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'
+          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.66.1
+          if ($LASTEXITCODE) { throw 'Standalone driver install failed' }
+      - name: Retrieve exact immutable unsigned installer and verified media prerequisites
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Join-Path $env:RUNNER_TEMP 'Octedits-Studio-Windows-Unsigned-0.1.0-x64.exe'
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-full_build.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'octedits-customer-ffmpeg'
+          if ((Test-Path $setup) -or (Test-Path $archive) -or (Test-Path $dest)) { throw 'Unexpected existing download' }
+          & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 221252530 -o $setup 'https://github.com/rahilkhan77/octedits-downloads/releases/download/v0.1.0/Octedits-Studio-Windows-Unsigned-0.1.0-x64.exe'
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $setup).Length -ne 221252530 -or (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'a8a35cc52d95cb6488e3e347d92809c6c68fcaca474a60d3b30e1b51e3d27969') { throw 'Immutable customer installer verification failed' }
+          if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'NotSigned') { throw 'Unexpected signing status' }
+          & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 266085149 -o $archive 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-full_build.zip'
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $archive).Length -ne 266085149 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b8cdefab5f50590a076c27c2b56b0294a0e6154faded28ba1ba05ebc4f801f57') { throw 'FFmpeg pinned archive verification failed' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dest
+          $bin = Join-Path $dest 'ffmpeg-8.1.2-full_build\bin'
+          if (!(Test-Path (Join-Path $bin 'ffmpeg.exe')) -or !(Test-Path (Join-Path $bin 'ffprobe.exe'))) { throw 'Verified prerequisites missing' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_FFMPEG_BIN=$bin"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_INSTALLER=$setup"
+          Write-Host 'Exact unsigned customer installer and pinned prerequisite SHA-256/size PASS'
+      - name: Install ordinary customer app and verify real licensed workflow
+        shell: pwsh
+        env:
+          OCTEDITS_APPROVAL_PUBLIC_KEY: ${{ inputs.approval_public_key }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$env:OCTEDITS_SMOKE_FFMPEG_BIN;$env:PATH"
+          if ((Get-Command ffmpeg.exe).Source -ne (Join-Path $env:OCTEDITS_SMOKE_FFMPEG_BIN 'ffmpeg.exe') -or (Get-Command ffprobe.exe).Source -ne (Join-Path $env:OCTEDITS_SMOKE_FFMPEG_BIN 'ffprobe.exe')) { throw 'Unexpected media tool path' }
+          $install = Join-Path $env:RUNNER_TEMP 'Octedits customer smoke install'
+          if (Test-Path $install) { throw 'Unexpected existing install' }
+          $p = Start-Process -FilePath $env:OCTEDITS_SMOKE_INSTALLER -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Customer installer failed' }
+          try {
+            node scripts/customer-windows-smoke.mjs (Join-Path $install 'Octedits Studio.exe')
+            if ($LASTEXITCODE) { throw 'Licensed customer editing verification failed' }
+          } finally {
+            $u = @(Get-ChildItem -LiteralPath $install -File -Filter 'Uninstall*.exe')
+            if ($u.Count -ne 1) { throw 'Exactly one native uninstaller required' }
+            $p = Start-Process -FilePath $u[0].FullName -ArgumentList "/S _?=$install" -Wait -PassThru
+            if ($p.ExitCode -ne 0 -or (Test-Path (Join-Path $install 'resources/app.asar')) -or (Test-Path (Join-Path $install 'Octedits Studio.exe'))) { throw 'Native uninstall failed' }
+          }
+          Write-Host 'CUSTOMER NATIVE INSTALL / LICENSED EDIT / UNINSTALL PASS'
