@@ -106,6 +106,24 @@ function safeDialogOutput(value){
     if(/^(?:NATIVE_SETUP_GUIDANCE_VISIBLE_AND_CONTINUED via=(?:UIA|WIN32)|NATIVE_DIALOG_MONITOR_ERROR code=(?:WIN32_INIT|UIA_NOT_DISMISSED|WIN32_NOT_DISMISSED)|NATIVE_DIALOG_SCAN top=\d{1,3} native=\d{1,3} heading=[01] ffmpeg=[01] python=[01] no_install=[01] continue=\d{1,3} uia_errors=\d{1,4} invoke_errors=\d{1,4} product_code=(?:none|OCT-D0[1-9]))$/.test(line.trim()))console.log(line.trim());
   }
 }
+// Bounded counts/categories only; never print a URL, path, session, title or raw Electron error.
+async function safeElectronState(instance,label){
+ if(!instance)return;
+ let timer;
+ try{
+  const result=await Promise.race([
+   instance.evaluate(({app,BrowserWindow})=>{
+    const windows=BrowserWindow.getAllWindows().filter(w=>!w.isDestroyed());
+    const urls=windows.map(w=>w.webContents.getURL());
+    return {ready:app.isReady(),packaged:app.isPackaged,windows:windows.length,visible:windows.filter(w=>w.isVisible()).length,shell:urls.filter(u=>u.startsWith('data:text/html')).length,workspace:urls.filter(u=>/^http:\/\/127\.0\.0\.1:\d+\/agents\/$/.test(u)).length};
+   }),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('state-timeout')),5000);})
+  ]);
+  if(result&&typeof result.ready==='boolean'&&typeof result.packaged==='boolean'&&['windows','visible','shell','workspace'].every(k=>Number.isSafeInteger(result[k])&&result[k]>=0))
+   console.log(label+' ready='+result.ready+' packaged='+result.packaged+' windows='+result.windows+' visible='+result.visible+' shell='+result.shell+' workspace='+result.workspace);
+ }catch{console.log(label+' unavailable');}
+ finally{clearTimeout(timer);}
+}
 const classifyError=e=>e?.killed===true||/timeout|timed out/i.test(String(e?.name)+' '+String(e?.message))?'timeout':e?.code==='ENOENT'?'not-found':e?.code==='EPERM'||e?.code==='EACCES'?'access-denied':typeof e?.code==='number'?'command-failed':/closed|exited|terminated/i.test(String(e?.message))?'process-or-window-closed':'check-failed';
 function step(marker){console.log('CUSTOMER_CLEAN_STAGE '+marker);}
 async function closeApp(instance){
@@ -141,7 +159,7 @@ try{
   const ps=Buffer.from(inspectDialog,'utf16le').toString('base64');
   let verify;
   try{verify=await exec(path.join(system32,'WindowsPowerShell','v1.0','powershell.exe'),['-NoProfile','-NonInteractive','-EncodedCommand',ps],{env:{...env,OCT_QA_TARGET_PID:String(pid)},timeout:65000,windowsHide:true,maxBuffer:8000});}
-  catch(e){safeDialogOutput(e.stdout);throw e;}
+  catch(e){safeDialogOutput(e.stdout);await safeElectronState(app,'CUSTOMER_CLEAN_ELECTRON_STATE');throw e;}
   safeDialogOutput(verify.stdout);
   check(/^NATIVE_SETUP_GUIDANCE_VISIBLE_AND_CONTINUED via=(?:UIA|WIN32)$/m.test(verify.stdout.replace(/\r/g,'')),'Native setup guidance unavailable');
   step('NATIVE_DIALOG_PASS');phase='electron-first-window';
