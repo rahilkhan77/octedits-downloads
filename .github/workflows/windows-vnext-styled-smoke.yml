@@ -1,0 +1,125 @@
+name: Windows vNext exact styled customer smoke (manual)
+on:
+  workflow_dispatch:
+    inputs:
+      approval_public_key:
+        description: Fresh RSA 3072+ SPKI DER public key, base64 (public data ONLY)
+        required: true
+        type: string
+      asset_id:
+        required: true
+        type: string
+      asset_sha256:
+        required: true
+        type: string
+      asset_bytes:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+permissions:
+  contents: read
+concurrency:
+  group: windows-customer-smoke
+  cancel-in-progress: false
+jobs:
+  smoke:
+    if: github.repository == 'rahilkhan77/octedits-downloads' && github.event.repository.private == false
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install standalone browser driver only
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'
+          npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.66.1
+          if ($LASTEXITCODE) { throw 'Standalone driver install failed' }
+          python -m pip install --disable-pip-version-check numpy==1.26.4 Pillow==11.3.0 opencv-contrib-python==4.11.0.86 mediapipe==0.10.21 faster-whisper==1.2.1
+          if ($LASTEXITCODE) { throw 'Documented Python prerequisite install failed' }
+          python -c "from faster_whisper import WhisperModel; WhisperModel('tiny',device='cpu',compute_type='int8')"
+          if ($LASTEXITCODE) { throw 'Whisper model setup failed' }
+      - name: Retrieve exact draft unsigned installer and verified media prerequisites
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OCT_ASSET_ID: ${{ inputs.asset_id }}
+          OCT_ASSET_SHA: ${{ inputs.asset_sha256 }}
+          OCT_ASSET_BYTES: ${{ inputs.asset_bytes }}
+          OCT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:OCT_ASSET_ID -notmatch '^\d{1,20}$' -or $env:OCT_ASSET_SHA -notmatch '^[a-f0-9]{64}$' -or $env:OCT_ASSET_BYTES -notmatch '^\d{1,10}$' -or $env:OCT_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Pinned candidate metadata missing' }
+          $size = [Int64]$env:OCT_ASSET_BYTES
+          if ($size -le 0 -or $size -gt 500MB) { throw 'Candidate size cap exceeded' }
+          $setup = Join-Path $env:RUNNER_TEMP ('Octedits-Studio-Windows-Unsigned-'+$env:OCT_VERSION+'-x64.exe')
+          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-full_build.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'octedits-customer-ffmpeg'
+          if ((Test-Path $setup) -or (Test-Path $archive) -or (Test-Path $dest)) { throw 'Unexpected existing download' }
+          $downloadUrl = 'https://api.github.com/repos/rahilkhan77/octedits-downloads/releases/assets/'+$env:OCT_ASSET_ID
+          $gh = $env:GH_TOKEN
+          $env:GH_TOKEN = $null
+          # Authorization is not forwarded across redirect hosts.
+          & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize $size -H "Authorization: Bearer $gh" -H 'Accept: application/octet-stream' -o $setup $downloadUrl
+          $code=$LASTEXITCODE; $gh=$null
+          if ($code -or (Get-Item -LiteralPath $setup).Length -ne $size -or (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:OCT_ASSET_SHA) { throw 'Exact draft installer verification failed' }
+          if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'NotSigned') { throw 'Unexpected signing status' }
+          & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 266085149 -o $archive 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-full_build.zip'
+          if ($LASTEXITCODE -or (Get-Item -LiteralPath $archive).Length -ne 266085149 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b8cdefab5f50590a076c27c2b56b0294a0e6154faded28ba1ba05ebc4f801f57') { throw 'FFmpeg pinned archive verification failed' }
+          Expand-Archive -LiteralPath $archive -DestinationPath $dest
+          $bin = Join-Path $dest 'ffmpeg-8.1.2-full_build\bin'
+          if (!(Test-Path (Join-Path $bin 'ffmpeg.exe')) -or !(Test-Path (Join-Path $bin 'ffprobe.exe'))) { throw 'Verified prerequisites missing' }
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_FFMPEG_BIN=$bin"
+          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_INSTALLER=$setup"
+          Write-Host 'Exact unsigned customer installer and pinned prerequisite SHA-256/size PASS'
+      - name: Install ordinary customer app and verify real licensed workflow
+        shell: pwsh
+        env:
+          OCTEDITS_APPROVAL_PUBLIC_KEY: ${{ inputs.approval_public_key }}
+          OCTEDITS_EXPECTED_VERSION: ${{ inputs.version }}
+          OCTEDITS_QA_PUBLIC_SYNTHETIC_ARTIFACT: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:PATH = "$env:OCTEDITS_SMOKE_FFMPEG_BIN;$env:PATH"
+          if ((Get-Command ffmpeg.exe).Source -ne (Join-Path $env:OCTEDITS_SMOKE_FFMPEG_BIN 'ffmpeg.exe') -or (Get-Command ffprobe.exe).Source -ne (Join-Path $env:OCTEDITS_SMOKE_FFMPEG_BIN 'ffprobe.exe')) { throw 'Unexpected media tool path' }
+          $install = Join-Path $env:RUNNER_TEMP 'Octedits customer smoke install'
+          if (Test-Path $install) { throw 'Unexpected existing install' }
+          $p = Start-Process -FilePath $env:OCTEDITS_SMOKE_INSTALLER -ArgumentList "/S /D=$install" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw 'Customer installer failed' }
+          try {
+            $exe = Join-Path $install 'Octedits Studio.exe'
+            $version = (Get-Item -LiteralPath $exe).VersionInfo
+            if ($version.ProductName -ne 'Octedits Studio' -or -not $version.ProductVersion.StartsWith($env:OCTEDITS_EXPECTED_VERSION)) { throw 'Installed Windows product metadata incorrect' }
+            Add-Type -AssemblyName System.Drawing
+            $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
+            if ($null -eq $icon -or $icon.Width -le 0) { throw 'Windows associated app icon missing' }
+            $icon.Dispose()
+            node scripts/customer-windows-vnext-smoke.mjs $exe
+            if ($LASTEXITCODE) { throw 'Licensed customer editing verification failed' }
+          } finally {
+            $u = @(Get-ChildItem -LiteralPath $install -File -Filter 'Uninstall*.exe')
+            if ($u.Count -ne 1) { throw 'Exactly one native uninstaller required' }
+            $p = Start-Process -FilePath $u[0].FullName -ArgumentList "/S _?=$install" -Wait -PassThru
+            if ($p.ExitCode -ne 0 -or (Test-Path (Join-Path $install 'resources/app.asar')) -or (Test-Path (Join-Path $install 'Octedits Studio.exe'))) { throw 'Native uninstall failed' }
+          }
+          Write-Host 'CUSTOMER NATIVE INSTALL / LICENSED EDIT / UNINSTALL PASS'
+      - name: Retain only original synthetic QA rendered MP4
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Octedits-Original-Synthetic-Layercut-QA-${{ github.run_id }}
+          path: ${{ runner.temp }}/octedits-public-synthetic-proof/Layercut.mp4
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
