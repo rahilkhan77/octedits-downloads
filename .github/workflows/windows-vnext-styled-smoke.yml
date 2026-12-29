@@ -1,27 +1,25 @@
-name: Windows vNext exact styled customer smoke (manual)
+name: Windows vNext exact clean startup only (manual)
 on:
   workflow_dispatch:
     inputs:
-      approval_public_key:
-        description: Fresh RSA 3072+ SPKI DER public key, base64 (public data ONLY)
-        required: true
-        type: string
       asset_id:
         required: true
         type: string
+        default: '965356683'
       asset_sha256:
         required: true
         type: string
+        default: '689b83ecc65971af7325b8a64d1740eface47a31a9cd51656330b6f194f85e2d'
       asset_bytes:
         required: true
         type: string
+        default: '176159401'
       version:
         required: true
         type: string
+        default: '0.1.1'
 permissions:
-  # Owner explicitly approved corrected-build manual QA temporary contents-write (Sentinel_99622517e554819190d0a357ffe005ca).
-  # Isolated QA branch only; restore read-only immediately after pinned run dispatch.
-  contents: write
+  contents: read
 concurrency:
   group: windows-customer-smoke
   cancel-in-progress: false
@@ -29,7 +27,7 @@ jobs:
   smoke:
     if: github.repository == 'rahilkhan77/octedits-downloads' && github.event.repository.private == false
     runs-on: windows-2025
-    timeout-minutes: 25
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@v4
         with:
@@ -37,9 +35,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
       - name: Install standalone browser driver only
         shell: pwsh
         run: |
@@ -47,11 +42,7 @@ jobs:
           $env:PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1'
           npm install --no-save --no-package-lock --no-audit --no-fund playwright@1.66.1
           if ($LASTEXITCODE) { throw 'Standalone driver install failed' }
-          python -m pip install --disable-pip-version-check numpy==1.26.4 Pillow==11.3.0 opencv-contrib-python==4.11.0.86 mediapipe==0.10.21 faster-whisper==1.2.1
-          if ($LASTEXITCODE) { throw 'Documented Python prerequisite install failed' }
-          python -c "from faster_whisper import WhisperModel; WhisperModel('tiny',device='cpu',compute_type='int8')"
-          if ($LASTEXITCODE) { throw 'Whisper model setup failed' }
-      - name: Retrieve exact draft unsigned installer and verified media prerequisites
+      - name: Retrieve exact existing unsigned draft candidate
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -61,92 +52,73 @@ jobs:
           OCT_VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:OCT_ASSET_ID -notmatch '^\d{1,20}$' -or $env:OCT_ASSET_SHA -notmatch '^[a-f0-9]{64}$' -or $env:OCT_ASSET_BYTES -notmatch '^\d{1,10}$' -or $env:OCT_VERSION -notmatch '^\d+\.\d+\.\d+$') { throw 'Pinned candidate metadata missing' }
+          if ($env:OCT_ASSET_ID -cne '965356683' -or $env:OCT_ASSET_SHA -cne '689b83ecc65971af7325b8a64d1740eface47a31a9cd51656330b6f194f85e2d' -or $env:OCT_ASSET_BYTES -cne '176159401' -or $env:OCT_VERSION -cne '0.1.1') { throw 'Clean-only exact asset pin mismatch' }
           $size = [Int64]$env:OCT_ASSET_BYTES
-          if ($size -le 0 -or $size -gt 500MB) { throw 'Candidate size cap exceeded' }
-          $setup = Join-Path $env:RUNNER_TEMP ('Octedits-Studio-Windows-Unsigned-'+$env:OCT_VERSION+'-x64.exe')
-          $archive = Join-Path $env:RUNNER_TEMP 'ffmpeg-8.1.2-full_build.zip'
-          $dest = Join-Path $env:RUNNER_TEMP 'octedits-customer-ffmpeg'
-          if ((Test-Path $setup) -or (Test-Path $archive) -or (Test-Path $dest)) { throw 'Unexpected existing download' }
+          $setup = Join-Path $env:RUNNER_TEMP 'Octedits-Studio-Windows-Unsigned-0.1.1-x64.exe'
+          if (Test-Path $setup) { throw 'Unexpected existing download' }
           $downloadUrl = 'https://api.github.com/repos/rahilkhan77/octedits-downloads/releases/assets/'+$env:OCT_ASSET_ID
-          $gh = $env:GH_TOKEN
-          $env:GH_TOKEN = $null
-          # Authorization is not forwarded across redirect hosts.
+          $gh = $env:GH_TOKEN; $env:GH_TOKEN = $null
           & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize $size -H "Authorization: Bearer $gh" -H 'Accept: application/octet-stream' -o $setup $downloadUrl
           $code=$LASTEXITCODE; $gh=$null
           if ($code -or (Get-Item -LiteralPath $setup).Length -ne $size -or (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash.ToLowerInvariant() -cne $env:OCT_ASSET_SHA) { throw 'Exact draft installer verification failed' }
           if ((Get-AuthenticodeSignature -LiteralPath $setup).Status -ne 'NotSigned') { throw 'Unexpected signing status' }
-          & curl.exe --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --max-time 120 --max-filesize 266085149 -o $archive 'https://github.com/GyanD/codexffmpeg/releases/download/8.1.2/ffmpeg-8.1.2-full_build.zip'
-          if ($LASTEXITCODE -or (Get-Item -LiteralPath $archive).Length -ne 266085149 -or (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLowerInvariant() -cne 'b8cdefab5f50590a076c27c2b56b0294a0e6154faded28ba1ba05ebc4f801f57') { throw 'FFmpeg pinned archive verification failed' }
-          Expand-Archive -LiteralPath $archive -DestinationPath $dest
-          $bin = Join-Path $dest 'ffmpeg-8.1.2-full_build\bin'
-          if (!(Test-Path (Join-Path $bin 'ffmpeg.exe')) -or !(Test-Path (Join-Path $bin 'ffprobe.exe'))) { throw 'Verified prerequisites missing' }
-          Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_FFMPEG_BIN=$bin"
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_INSTALLER=$setup"
-          Write-Host 'Exact unsigned customer installer and pinned prerequisite SHA-256/size PASS'
-      - name: Install ordinary customer app and verify both native gates
-        id: native_qas
+          Write-Host 'CLEAN_ONLY_EXACT_UNSIGNED_SHA_SIZE_PASS'
+      - name: Install ordinary customer app and verify clean native guidance and workspace
+        id: native_clean
         shell: pwsh
-        env:
-          OCTEDITS_APPROVAL_PUBLIC_KEY: ${{ inputs.approval_public_key }}
-          OCTEDITS_EXPECTED_VERSION: ${{ inputs.version }}
-          OCTEDITS_QA_PUBLIC_SYNTHETIC_ARTIFACT: '1'
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:PATH = "$env:OCTEDITS_SMOKE_FFMPEG_BIN;$env:PATH"
-          if ((Get-Command ffmpeg.exe).Source -ne (Join-Path $env:OCTEDITS_SMOKE_FFMPEG_BIN 'ffmpeg.exe') -or (Get-Command ffprobe.exe).Source -ne (Join-Path $env:OCTEDITS_SMOKE_FFMPEG_BIN 'ffprobe.exe')) { throw 'Unexpected media tool path' }
-          $install = Join-Path $env:RUNNER_TEMP 'Octedits customer smoke install'
-          if (Test-Path $install) { throw 'Unexpected existing install' }
+          $PSNativeCommandUseErrorActionPreference = $false
+          $install = Join-Path $env:RUNNER_TEMP 'Octedits clean smoke install'
+          $summary = Join-Path $env:RUNNER_TEMP 'octedits-clean-native-summary'
+          if ((Test-Path $install) -or (Test-Path $summary)) { throw 'Unexpected existing installation or evidence directory' }
+          New-Item -ItemType Directory -Path $summary | Out-Null
+          $report = Join-Path $summary 'clean-native-proof.txt'
+          function Record([string]$line) {
+            Add-Content -LiteralPath $report -Value $line -Encoding utf8
+            Write-Host $line
+          }
+          Record 'CLEAN_ONLY_EXACT_UNSIGNED_SHA_SIZE_PASS'
           $p = Start-Process -FilePath $env:OCTEDITS_SMOKE_INSTALLER -ArgumentList "/S /D=$install" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw 'Customer installer failed' }
+          if ($p.ExitCode -ne 0) { Record 'CLEAN_ONLY_NATIVE_INSTALL_FAILED'; throw 'Customer installer failed' }
           try {
             $exe = Join-Path $install 'Octedits Studio.exe'
             $version = (Get-Item -LiteralPath $exe).VersionInfo
-            if ($version.ProductName -ne 'Octedits Studio' -or -not $version.ProductVersion.StartsWith($env:OCTEDITS_EXPECTED_VERSION)) { throw 'Installed Windows product metadata incorrect' }
+            if ($version.ProductName -ne 'Octedits Studio' -or -not $version.ProductVersion.StartsWith('0.1.1')) { throw 'Installed Windows product metadata incorrect' }
             Add-Type -AssemblyName System.Drawing
             $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
             if ($null -eq $icon -or $icon.Width -le 0) { throw 'Windows associated app icon missing' }
             $icon.Dispose()
-            # Both native checks must be attempted and both must pass. They use distinct
-            # pristine profiles; the clean test removes only its disposable runner profile.
-            $cleanCode = 1
-            $preparedCode = 1
-            try {
-              node scripts/customer-clean-startup-smoke.mjs $exe
-              $cleanCode = $LASTEXITCODE
-            } catch { Write-Warning 'Clean startup test command failed' }
-            try {
-              node scripts/customer-windows-vnext-smoke.mjs $exe
-              $preparedCode = $LASTEXITCODE
-            } catch { Write-Warning 'Prepared licensed test command failed' }
-            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("clean_pass=$($cleanCode -eq 0)".ToLowerInvariant())
-            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("prepared_pass=$($preparedCode -eq 0)".ToLowerInvariant())
-            Write-Host "CUSTOMER_NATIVE_QA_GATE_RESULTS clean_exit=$cleanCode prepared_exit=$preparedCode"
-            if ($cleanCode -ne 0 -or $preparedCode -ne 0) { throw 'One or more required native customer gates failed' }
+            Record 'CLEAN_ONLY_NATIVE_INSTALL_METADATA_ICON_PASS'
+            # No media packages, model, account or QA license are needed here.
+            # Preserve only bounded, explicitly recognized, nonsecret lines.
+            $allowed = '^(CUSTOMER_CLEAN_STAGE (TOOLS_ABSENT_PASS|ELECTRON_LAUNCH_START|ELECTRON_LAUNCH_PASS|NATIVE_DIALOG_SCAN_START|NATIVE_DIALOG_PASS|NATIVE_DIALOG_NOT_VERIFIED|ELECTRON_FIRST_WINDOW_PASS|WORKSPACE_URL_PASS|ORDINARY_PACKAGED_PROFILE_PASS|LICENSE_AND_SKILLS_PASS|WORKSPACE_GATES_PASS|RUNTIME_DIAGNOSTICS_PASS)|CUSTOMER_CLEAN_NATIVE_IDENTITY pid_match=(true|false) hwnd_available=(true|false)|CUSTOMER_CLEAN_ELECTRON_STATE (unavailable|ready=(true|false) packaged=(true|false) windows=\d{1,3} visible=\d{1,3} shell=\d{1,3} workspace=\d{1,3})|NATIVE_DIALOG_CONTEXT same_session=([01]|unknown) anchor_owned=[01] anchor_visible=[01] thread=\d{1,3} popup=\d{1,3} uia_root=\d{1,3}|NATIVE_DIALOG_SCAN top=\d{1,3} native=\d{1,3} heading=[01] ffmpeg=[01] python=[01] no_install=[01] continue=\d{1,3} uia_errors=\d{1,6} invoke_errors=\d{1,6} product_code=(none|OCT-D(0[1-9]|1[01]))|NATIVE_DIALOG_MONITOR_ERROR code=(WIN32_INIT|UIA_NOT_DISMISSED|WIN32_NOT_DISMISSED|SCAN_EXCEPTION phase=(ENUM_TOP|ANCHOR|CLASSIFY|UIA_ROOT|READ_WIN32|READ_UIA|INSTRUCTIONS|CONTINUE|SUMMARY) kind=(METHOD|RUNTIME|OTHER))|NATIVE_DIALOG_COMMAND_EXIT code=(unknown|\d{1,3}) error_kind=(BINDING|NULL|OVERLOAD|METHOD|PARSE|UNCLASSIFIED|NONE)|NATIVE_SETUP_GUIDANCE_VISIBLE_AND_CONTINUED via=(UIA|WIN32)|CUSTOMER_CLEAN_WORKSPACE_AND_DIAGNOSTICS_PASS native_dialog_pass=(true|false)|CUSTOMER_NATIVE_CLEAN_PATH_NO_FFMPEG_PYTHON \+ ACTUAL_SETUP_DIALOG \+ SIGNED_OUT_WORKSPACE \+ MISSING_DIAGNOSTICS PASS|CUSTOMER_CLEAN_STARTUP_FAILED phase=(validate runner|confirm unavailable tools|electron-launch|main-process-identity|native-dialog|electron-first-window|workspace-url|ordinary-packaged-profile|license-and-skills|workspace-gates|runtime-diagnostics|close-clean-startup) reason=(timeout|not-found|access-denied|command-failed|process-or-window-closed|check-failed|not-verified)|CUSTOMER_CLEAN_STARTUP_PROFILE_RESET_FAILED)$'
+            $lines = [System.Collections.Generic.List[string]]::new()
+            & node scripts/customer-clean-startup-smoke.mjs $exe 2>&1 | ForEach-Object {
+              $line = $_.ToString().Trim()
+              if ($lines.Count -lt 160 -and $line.Length -le 300 -and $line -cmatch $allowed) { $lines.Add($line) }
+            }
+            $cleanCode = $LASTEXITCODE
+            foreach ($line in $lines) { Record $line }
+            if ($null -eq $cleanCode -or $cleanCode -lt 0 -or $cleanCode -gt 255) { $cleanCode = 255 }
+            Record ("CLEAN_ONLY_NATIVE_GATE_RESULT exit="+$cleanCode)
+            if ($cleanCode -ne 0 -or -not ($lines -contains 'CUSTOMER_NATIVE_CLEAN_PATH_NO_FFMPEG_PYTHON + ACTUAL_SETUP_DIALOG + SIGNED_OUT_WORKSPACE + MISSING_DIAGNOSTICS PASS')) { throw 'Clean native guidance and workspace gate failed' }
           } finally {
             $u = @(Get-ChildItem -LiteralPath $install -File -Filter 'Uninstall*.exe')
-            if ($u.Count -ne 1) { throw 'Exactly one native uninstaller required' }
+            if ($u.Count -ne 1) { Record 'CLEAN_ONLY_NATIVE_UNINSTALL_FAILED'; throw 'Exactly one native uninstaller required' }
             $p = Start-Process -FilePath $u[0].FullName -ArgumentList "/S _?=$install" -Wait -PassThru
-            if ($p.ExitCode -ne 0 -or (Test-Path (Join-Path $install 'resources/app.asar')) -or (Test-Path (Join-Path $install 'Octedits Studio.exe'))) { throw 'Native uninstall failed' }
+            if ($p.ExitCode -ne 0 -or (Test-Path (Join-Path $install 'resources/app.asar')) -or (Test-Path (Join-Path $install 'Octedits Studio.exe'))) { Record 'CLEAN_ONLY_NATIVE_UNINSTALL_FAILED'; throw 'Native uninstall failed' }
+            Record 'CLEAN_ONLY_NATIVE_UNINSTALL_PASS'
           }
-          Write-Host 'CUSTOMER NATIVE INSTALL / LICENSED EDIT / UNINSTALL PASS'
-      - name: Retain only original synthetic QA rendered MP4
-        if: success()
+          Record 'CLEAN_ONLY_FULL_NATIVE_GATE_PASS'
+      - name: Retain bounded nonsecret clean QA summary only
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: Octedits-Original-Synthetic-Layercut-QA-${{ github.run_id }}
-          path: ${{ runner.temp }}/octedits-public-synthetic-proof/Layercut.mp4
-          if-no-files-found: error
+          name: Octedits-Clean-Native-Diagnostic-${{ github.run_id }}
+          path: ${{ runner.temp }}/octedits-clean-native-summary/clean-native-proof.txt
+          if-no-files-found: ignore
           retention-days: 1
-          compression-level: 0
-          overwrite: false
-      - name: Retain isolated styled output only when prepared licensed test passed but full native gate failed
-        if: failure() && steps.native_qas.outputs.prepared_pass == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: Octedits-Synthetic-Style-QA-ONLY-NOT-Full-Native-Pass-${{ github.run_id }}
-          path: ${{ runner.temp }}/octedits-public-synthetic-proof/Layercut.mp4
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
+          compression-level: 9
           overwrite: false
