@@ -19,9 +19,7 @@ on:
         required: true
         type: string
 permissions:
-  # Owner explicitly approved temporary draft-asset QA access; restore read-only after this run.
-  # GITHUB_TOKEN is job-local and used for exact draft asset GET; checkout credentials are not persisted.
-  contents: write
+  contents: read
 concurrency:
   group: windows-customer-smoke
   cancel-in-progress: false
