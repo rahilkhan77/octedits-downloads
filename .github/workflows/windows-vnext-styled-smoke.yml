@@ -19,9 +19,7 @@ on:
         required: true
         type: string
 permissions:
-  # Owner explicitly approved this final diagnostic retry, temporary contents-write.
-  # Restore read-only immediately after this pinned run is queued.
-  contents: write
+  contents: read
 concurrency:
   group: windows-customer-smoke
   cancel-in-progress: false
