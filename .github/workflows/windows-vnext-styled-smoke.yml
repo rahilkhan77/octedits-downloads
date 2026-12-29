@@ -19,7 +19,9 @@ on:
         required: true
         type: string
 permissions:
-  contents: read
+  # Owner explicitly approved corrected-build manual QA temporary contents-write (Sentinel_99622517e554819190d0a357ffe005ca).
+  # Isolated QA branch only; restore read-only immediately after pinned run dispatch.
+  contents: write
 concurrency:
   group: windows-customer-smoke
   cancel-in-progress: false
