@@ -19,7 +19,7 @@ on:
         type: string
         default: '0.1.1'
 permissions:
-  contents: read
+  contents: write
 concurrency:
   group: windows-customer-smoke
   cancel-in-progress: false
