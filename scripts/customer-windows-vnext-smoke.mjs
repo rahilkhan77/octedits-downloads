@@ -13,6 +13,24 @@ import {verifyStyledEdit} from './customer-styled-edit-smoke.mjs';
 const hash=b=>createHash('sha256').update(b).digest('hex');
 const verifierSha='75874748743c65e9471e291bcf121e9a8192d7f2faafd6aac1c45064e49065cf';
 let phase='initialization',app,origin,token,loginStarted=false,temp;
+// Bounded counts/categories only; never print a URL, path, session, title or raw Electron error.
+async function safeElectronState(instance,label){
+ if(!instance)return;
+ let timer;
+ try{
+  const result=await Promise.race([
+   instance.evaluate(({app,BrowserWindow})=>{
+    const windows=BrowserWindow.getAllWindows().filter(w=>!w.isDestroyed());
+    const urls=windows.map(w=>w.webContents.getURL());
+    return {ready:app.isReady(),packaged:app.isPackaged,windows:windows.length,visible:windows.filter(w=>w.isVisible()).length,shell:urls.filter(u=>u.startsWith('data:text/html')).length,workspace:urls.filter(u=>/^http:\/\/127\.0\.0\.1:\d+\/agents\/$/.test(u)).length};
+   }),
+   new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('state-timeout')),5000);})
+  ]);
+  if(result&&typeof result.ready==='boolean'&&typeof result.packaged==='boolean'&&['windows','visible','shell','workspace'].every(k=>Number.isSafeInteger(result[k])&&result[k]>=0))
+   console.log(label+' ready='+result.ready+' packaged='+result.packaged+' windows='+result.windows+' visible='+result.visible+' shell='+result.shell+' workspace='+result.workspace);
+ }catch{console.log(label+' unavailable');}
+ finally{clearTimeout(timer);}
+}
 const check=(v,m)=>{if(!v)throw Error(m)};
 const api=async(route,method='GET',data,opts={})=>{
  const r=await fetch(origin+route,{method,headers:{...(token?{'x-octedits-session':token}:{}),...(data?{'content-type':'application/json'}:{}),...opts.headers},body:data?JSON.stringify(data):opts.body,signal:AbortSignal.timeout(60000)});
@@ -44,15 +62,31 @@ try {
  check(/\bass\b/.test(run('ffmpeg.exe',['-hide_banner','-filters'])),'Missing subtitle filter');
  const env={...process.env};
  for(const name of Object.keys(env))if(/^(OCTEDITS_|ELECTRON_RUN_AS_NODE|NODE_OPTIONS|LICENSE_|DEBUG|PWDEBUG|GITHUB_TOKEN|ACTIONS_RUNTIME_TOKEN|ACTIONS_ID_TOKEN)/i.test(name))delete env[name];
- phase='fresh native launch';
+ phase='electron-launch';
  app=await electron.launch({executablePath:exe,env,timeout:45000});
+ console.log('CUSTOMER_PREPARED_STAGE ELECTRON_LAUNCH_PASS');
+ phase='electron-first-window';
  const win=await app.firstWindow({timeout:45000});
+ console.log('CUSTOMER_PREPARED_STAGE ELECTRON_FIRST_WINDOW_PASS');
+ phase='workspace-url';
  await win.waitForURL(/^http:\/\/127\.0\.0\.1:\d+\/agents\/$/,{timeout:45000});
  origin=new URL(win.url()).origin;
+ console.log('CUSTOMER_PREPARED_STAGE WORKSPACE_URL_PASS');
+ phase='ordinary-packaged-profile';
  check(await app.evaluate(({app})=>app.isPackaged),'Not packaged');
  check(realpathSync.native(await app.evaluate(({app})=>app.getPath('userData')))===realpathSync.native(profile),'Not ordinary customer profile');
+ console.log('CUSTOMER_PREPARED_STAGE ORDINARY_PACKAGED_PROFILE_PASS');
+ phase='signed-out-license';
  const initial=await api('/api/license');check(initial.active===false&&initial.mode==='signed-out','Expected signed-out');
- await win.locator('#license').waitFor({state:'visible',timeout:30000});
+ console.log('CUSTOMER_PREPARED_STAGE SIGNED_OUT_LICENSE_PASS');
+ phase='visible-account-gate';
+ // The #license text lives in the hidden Settings view. The default Home
+ // view shows the real account button and signed-out connection panel.
+ await win.locator('#account-button').waitFor({state:'visible',timeout:30000});
+ await win.locator('#account-button-label').filter({hasText:/^Connect account$/}).waitFor({state:'visible',timeout:30000});
+ await win.locator('#account-panel').waitFor({state:'visible',timeout:30000});
+ console.log('CUSTOMER_PREPARED_STAGE VISIBLE_ACCOUNT_GATE_PASS');
+ phase='signed-out-workspace';
  const session=await api('/api/agents/session');check(/^[a-f0-9]{64}$/.test(session.token||''),'No local session');token=session.token;
  const initialState=await api('/api/agents/state');check(initialState.license?.active===false,'Unexpected workspace entitlement');
  check(await win.locator('#start').isDisabled(),'Signed-out edit action not gated');
@@ -103,7 +137,7 @@ try {
  phase='actual Layercut UI recipe';
  await verifyStyledEdit({win,origin,token,temp,version:process.env.OCTEDITS_EXPECTED_VERSION});
  success=true;
-} catch {console.error('CUSTOMER_SMOKE_FAILED phase='+phase);}
+} catch {console.error('CUSTOMER_SMOKE_FAILED phase='+phase);if(['electron-launch','electron-first-window','workspace-url','ordinary-packaged-profile','signed-out-license','visible-account-gate','signed-out-workspace'].includes(phase))await safeElectronState(app,'CUSTOMER_PREPARED_ELECTRON_STATE');}
 finally {
  if(loginStarted&&origin){try{const out=await api('/api/license/logout','POST',{});check(out.ok===true&&out.remoteRevoked===true,'Remote revoke unconfirmed');check((await api('/api/license')).active===false,'Still licensed');revoked=true;console.log('CUSTOMER_REMOTE_DEVICE_REVOCATION PASS');}catch{console.error('REMOTE_DEVICE_REVOCATION_UNCONFIRMED');}}
  try{if(app)await app.close();}catch{success=false;}
