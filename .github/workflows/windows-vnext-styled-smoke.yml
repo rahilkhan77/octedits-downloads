@@ -104,6 +104,8 @@ jobs:
             $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
             if ($null -eq $icon -or $icon.Width -le 0) { throw 'Windows associated app icon missing' }
             $icon.Dispose()
+            node scripts/customer-clean-startup-smoke.mjs $exe
+            if ($LASTEXITCODE) { throw 'Native first-run missing prerequisite verification failed' }
             node scripts/customer-windows-vnext-smoke.mjs $exe
             if ($LASTEXITCODE) { throw 'Licensed customer editing verification failed' }
           } finally {
