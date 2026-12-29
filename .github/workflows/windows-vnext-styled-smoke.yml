@@ -82,7 +82,8 @@ jobs:
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_FFMPEG_BIN=$bin"
           Add-Content -LiteralPath $env:GITHUB_ENV -Value "OCTEDITS_SMOKE_INSTALLER=$setup"
           Write-Host 'Exact unsigned customer installer and pinned prerequisite SHA-256/size PASS'
-      - name: Install ordinary customer app and verify real licensed workflow
+      - name: Install ordinary customer app and verify both native gates
+        id: native_qas
         shell: pwsh
         env:
           OCTEDITS_APPROVAL_PUBLIC_KEY: ${{ inputs.approval_public_key }}
@@ -104,10 +105,22 @@ jobs:
             $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe)
             if ($null -eq $icon -or $icon.Width -le 0) { throw 'Windows associated app icon missing' }
             $icon.Dispose()
-            node scripts/customer-clean-startup-smoke.mjs $exe
-            if ($LASTEXITCODE) { throw 'Native first-run missing prerequisite verification failed' }
-            node scripts/customer-windows-vnext-smoke.mjs $exe
-            if ($LASTEXITCODE) { throw 'Licensed customer editing verification failed' }
+            # Both native checks must be attempted and both must pass. They use distinct
+            # pristine profiles; the clean test removes only its disposable runner profile.
+            $cleanCode = 1
+            $preparedCode = 1
+            try {
+              node scripts/customer-clean-startup-smoke.mjs $exe
+              $cleanCode = $LASTEXITCODE
+            } catch { Write-Warning 'Clean startup test command failed' }
+            try {
+              node scripts/customer-windows-vnext-smoke.mjs $exe
+              $preparedCode = $LASTEXITCODE
+            } catch { Write-Warning 'Prepared licensed test command failed' }
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("clean_pass=$($cleanCode -eq 0)".ToLowerInvariant())
+            Add-Content -LiteralPath $env:GITHUB_OUTPUT -Value ("prepared_pass=$($preparedCode -eq 0)".ToLowerInvariant())
+            Write-Host "CUSTOMER_NATIVE_QA_GATE_RESULTS clean_exit=$cleanCode prepared_exit=$preparedCode"
+            if ($cleanCode -ne 0 -or $preparedCode -ne 0) { throw 'One or more required native customer gates failed' }
           } finally {
             $u = @(Get-ChildItem -LiteralPath $install -File -Filter 'Uninstall*.exe')
             if ($u.Count -ne 1) { throw 'Exactly one native uninstaller required' }
@@ -120,6 +133,16 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Octedits-Original-Synthetic-Layercut-QA-${{ github.run_id }}
+          path: ${{ runner.temp }}/octedits-public-synthetic-proof/Layercut.mp4
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+          overwrite: false
+      - name: Retain isolated styled output only when prepared licensed test passed but full native gate failed
+        if: failure() && steps.native_qas.outputs.prepared_pass == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Octedits-Synthetic-Style-QA-ONLY-NOT-Full-Native-Pass-${{ github.run_id }}
           path: ${{ runner.temp }}/octedits-public-synthetic-proof/Layercut.mp4
           if-no-files-found: error
           retention-days: 1
